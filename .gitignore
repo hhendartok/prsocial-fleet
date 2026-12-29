@@ -1,16 +1,24 @@
-# Secrets & runtime env
+# Secrets & runtime env — private repo: .env is committed
 .env
 .env.*
 !.env.example
+!.env
+!.env.*
 
-# SQLite databases & WAL/SHM files
+# SQLite databases & WAL/SHM files — private repo: DB is committed
 *.db
 *.db-wal
 *.db-shm
 data/
+!*.db
+!*.db-wal
+!*.db-shm
+!data/
 
-# Binaries & build artifacts
+# Binaries & build artifacts — private repo: binary is committed
 bin/
+!bin/
+!prsocial-fleet
 prsocial-fleet
 *.exe
 *.out
