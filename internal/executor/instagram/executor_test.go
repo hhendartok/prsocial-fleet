@@ -333,3 +333,87 @@ func TestNoUndoEndpointsInInstagramExecutor(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionInvalidationOn302HashRedirect verifies that HTTP 302 -> /# accompanied by
+// Set-Cookie: sessionid="" (Max-Age=0/expired) is classified as logged_out / ExecAccountChallenge,
+// NOT Alive=true or ExecTransientError.
+func TestSessionInvalidationOn302HashRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{
+			Name:   "sessionid",
+			Value:  "",
+			Path:   "/",
+			MaxAge: -1,
+		})
+		w.Header().Set("Location", "https://www.instagram.com/#")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	ex := instagram.NewExecutor(func() (string, bool) { return srv.URL, true })
+	acct := executor.AccountRuntimeContext{
+		AccountID:  5,
+		Platform:   "instagram",
+		Username:   "dead_session_user",
+		PlatformID: "12345",
+		Cookies:    &account.IGCookies{SessionID: "12345:dead:1", CSRFToken: "csrf123", DSUserID: "12345"},
+		TLSProfile: "chrome_131",
+	}
+
+	health := ex.CheckAccountHealth(context.Background(), acct)
+	if health.Alive || health.Status != "logged_out" {
+		t.Fatalf("expected logged_out on 302/# with deleted sessionid, got %+v", health)
+	}
+
+	followRes := ex.Execute(context.Background(), executor.ExecRequest{
+		OrderID: 501, Platform: "instagram", Action: executor.ActionFollow,
+		TargetURL: "https://www.instagram.com/target_user/", Account: acct,
+	})
+	if followRes.Status != executor.ExecAccountChallenge || followRes.ErrorCode != "login_required" {
+		t.Fatalf("expected ExecAccountChallenge(login_required) on 302/# with deleted sessionid, got %+v", followRes)
+	}
+}
+
+// TestLikeGraphQL404FallsBackToREST verifies that when /graphql/query returns 404 HTML
+// (or 400 execution error), executeLike falls back to REST instead of falsely returning ExecTargetDead.
+func TestLikeGraphQL404FallsBackToREST(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/graphql_fallback_tester/" || r.URL.Path == "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!DOCTYPE html><html><script>
+				"DTSGInitialData",[],{"token":"TEST_DTSG_123"};
+				"LSD",[],{"token":"TEST_LSD_456"};
+			</script></html>`))
+		case r.URL.Path == "/graphql/query":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<!DOCTYPE html><html><title>Page Not Found</title></html>`))
+		case strings.Contains(r.URL.Path, "/api/v1/web/likes/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ex := instagram.NewExecutor(func() (string, bool) { return srv.URL, true })
+	acct := executor.AccountRuntimeContext{
+		AccountID:  6,
+		Platform:   "instagram",
+		Username:   "graphql_fallback_tester",
+		PlatformID: "77777",
+		Cookies:    &account.IGCookies{SessionID: "77777:sess:1", CSRFToken: "csrf777", DSUserID: "77777"},
+		TLSProfile: "chrome_131",
+	}
+
+	res := ex.Execute(context.Background(), executor.ExecRequest{
+		OrderID: 502, Platform: "instagram", Action: executor.ActionLike,
+		TargetURL: "https://www.instagram.com/p/CC6wz1HHoF0/", Account: acct,
+	})
+	if res.Status != executor.ExecVerified || !res.VerifiedState {
+		t.Fatalf("expected verified like via REST fallback when GraphQL returns 404, got %+v", res)
+	}
+}
+

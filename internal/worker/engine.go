@@ -952,7 +952,7 @@ func (e *Engine) processPendingConfirmAccounts(ctx context.Context) {
 		if strings.HasPrefix(a.PRLinkStatus, "rejected_") {
 			continue
 		}
-		if a.LocalStatus == "PENDING_CONFIRM" || (a.IGConfirmState != "confirmed" && a.LocalStatus != "banned" && a.LocalStatus != "checkpoint" && a.LocalStatus != "challenge") {
+		if a.LocalStatus == "PENDING_CONFIRM" || (a.IGConfirmState != "confirmed" && a.LocalStatus != "banned" && a.LocalStatus != "checkpoint" && a.LocalStatus != "challenge" && a.LocalStatus != "logged_out") {
 			if _, err := e.TriggerAccountConfirm(ctx, a.ID); err != nil && e.logger != nil {
 				e.logger.Emit(ctx, "warn", "account", "ig_confirm_retry",
 					fmt.Sprintf("Confirm exam pending for @%s: %v", a.Username, err), &a.ID, nil, nil)
@@ -1214,13 +1214,32 @@ func (e *Engine) executeAssignment(ctx context.Context, asgn core.Assignment, ac
 		return
 	}
 
-	execRes := ex.Execute(ctx, executor.ExecRequest{
-		OrderID:   asgn.OrderID,
-		Platform:  asgn.Platform,
-		Action:    executor.ActionType(asgn.Action),
-		TargetURL: asgn.TargetURL,
-		Account:   rtCtx,
-	})
+	var execRes executor.ExecResult
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			if time.Until(asgn.ExpiresAt) < 45*time.Second || ctx.Err() != nil {
+				break
+			}
+			backoff := time.Duration(attempt) * 1500 * time.Millisecond
+			t := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				break
+			case <-t.C:
+			}
+		}
+		execRes = ex.Execute(ctx, executor.ExecRequest{
+			OrderID:   asgn.OrderID,
+			Platform:  asgn.Platform,
+			Action:    executor.ActionType(asgn.Action),
+			TargetURL: asgn.TargetURL,
+			Account:   rtCtx,
+		})
+		if execRes.Status != executor.ExecTransientError {
+			break
+		}
+	}
 	execAt := time.Now().UTC()
 
 	// Strict anti-false-report gate: ONLY ExecVerified + VerifiedState==true can proceed to /report or /check!
@@ -1303,6 +1322,11 @@ func (e *Engine) executeAssignment(ctx context.Context, asgn core.Assignment, ac
 	default:
 		_ = e.apiClient.Ignore(ctx, asgn.OrderID, acc.Username)
 		_ = e.store.UpdateAssignmentState(ctx, asgn.ID, "ignored", "", execRes.ErrorMessage, &execAt, nil, false)
+		if e.logger != nil {
+			e.logger.Emit(ctx, "warn", "ig_exec", "action_ignored",
+				fmt.Sprintf("Ignored %s order #%d for @%s (%s: %s)", asgn.Action, asgn.OrderID, acc.Username, execRes.ErrorCode, core.Sanitize(execRes.ErrorMessage)),
+				&acc.ID, &asgn.OrderID, nil)
+		}
 	}
 }
 

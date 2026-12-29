@@ -258,9 +258,9 @@ func (p *pageTokenCache) Invalidate(accountID int64) {
 }
 
 // ensurePageTokens fetches fb_dtsg & lsd from an authenticated Instagram page HTML (never logged).
-func (e *Executor) ensurePageTokens(ctx context.Context, cleanBase string, acct *executor.AccountRuntimeContext, isMock bool) (igPageTokens, error) {
+func (e *Executor) ensurePageTokens(ctx context.Context, cleanBase string, acct *executor.AccountRuntimeContext, isMock bool) (igPageTokens, bool, error) {
 	if tok, ok := e.pageTokens.Get(acct.AccountID); ok {
-		return tok, nil
+		return tok, false, nil
 	}
 	// Fetch the account's own profile page or home page to obtain DTSGInitialData + LSD
 	candidates := []string{
@@ -268,14 +268,17 @@ func (e *Executor) ensurePageTokens(ctx context.Context, cleanBase string, acct 
 		cleanBase + "/",
 	}
 	for _, pageURL := range candidates {
-		code, _, loc, body, err := e.doIGPageRequest(ctx, pageURL, "https://www.instagram.com/", acct, isMock)
+		code, _, loc, body, sessDel, err := e.doIGPageRequest(ctx, pageURL, "https://www.instagram.com/", acct, isMock)
 		if err != nil {
 			continue
+		}
+		if sessDel {
+			return igPageTokens{}, true, fmt.Errorf("instagram invalidated sessionid cookie (logged out)")
 		}
 		if code >= 300 && code < 400 {
 			lowLoc := strings.ToLower(loc)
 			if strings.Contains(lowLoc, "/accounts/login") || strings.Contains(lowLoc, "/challenge") || strings.Contains(lowLoc, "/checkpoint") {
-				return igPageTokens{}, fmt.Errorf("redirected to login/challenge (%s)", core.Sanitize(loc))
+				return igPageTokens{}, true, fmt.Errorf("redirected to login/challenge (%s)", core.Sanitize(loc))
 			}
 			continue
 		}
@@ -291,21 +294,21 @@ func (e *Executor) ensurePageTokens(ctx context.Context, cleanBase string, acct 
 			lsd = m[1]
 		}
 		if dtsg != "" && lsd != "" {
-			return e.pageTokens.Set(acct.AccountID, dtsg, lsd), nil
+			return e.pageTokens.Set(acct.AccountID, dtsg, lsd), false, nil
 		}
 	}
-	return igPageTokens{}, fmt.Errorf("could not extract Instagram web session tokens (fb_dtsg/lsd); session may require re-login or proxy")
+	return igPageTokens{}, false, fmt.Errorf("could not extract Instagram web session tokens (fb_dtsg/lsd); session may require re-login or proxy")
 }
 
 // doIGGraphQL executes an Instagram Web Relay GraphQL mutation (`POST /graphql/query`) with full Chrome headers.
-func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, docID string, variables map[string]any, referer string, acct *executor.AccountRuntimeContext, isMock bool) (statusCode int, contentType, location string, body []byte, err error) {
-	tok, err := e.ensurePageTokens(ctx, cleanBase, acct, isMock)
+func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, docID string, variables map[string]any, referer string, acct *executor.AccountRuntimeContext, isMock bool) (statusCode int, contentType, location string, body []byte, sessionDeleted bool, err error) {
+	tok, sessDel, err := e.ensurePageTokens(ctx, cleanBase, acct, isMock)
 	if err != nil {
-		return 0, "", "", nil, err
+		return 0, "", "", nil, sessDel, err
 	}
 	varsJSON, err := json.Marshal(variables)
 	if err != nil {
-		return 0, "", "", nil, err
+		return 0, "", "", nil, false, err
 	}
 
 	form := url.Values{}
@@ -327,7 +330,7 @@ func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, doc
 	if isMock {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, gqlURL, strings.NewReader(encoded))
 		if reqErr != nil {
-			return 0, "", "", nil, reqErr
+			return 0, "", "", nil, false, reqErr
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("X-CSRFToken", acct.Cookies.CSRFToken)
@@ -344,21 +347,22 @@ func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, doc
 		}
 		resp, doErr := c.Do(req)
 		if doErr != nil {
-			return 0, "", "", nil, doErr
+			return 0, "", "", nil, false, doErr
 		}
 		defer resp.Body.Close()
-		e.captureResponseSession(ctx, acct, resp.Header.Values("Set-Cookie"), resp.Header.Get("X-IG-Set-WWW-Claim"))
+		scHeaders := resp.Header.Values("Set-Cookie")
+		e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 	}
 
 	tlsClient, spec, poolErr := e.pool.GetOrCreate(acct.AccountID, acct.TLSProfile, acct.ProxyURL, 25)
 	if poolErr != nil {
-		return 0, "", "", nil, poolErr
+		return 0, "", "", nil, false, poolErr
 	}
 	req, reqErr := fhttp.NewRequestWithContext(ctx, http.MethodPost, gqlURL, strings.NewReader(encoded))
 	if reqErr != nil {
-		return 0, "", "", nil, reqErr
+		return 0, "", "", nil, false, reqErr
 	}
 
 	ua := acct.UserAgent
@@ -406,10 +410,11 @@ func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, doc
 
 	resp, doErr := tlsClient.Do(req)
 	if doErr != nil {
-		return 0, "", "", nil, doErr
+		return 0, "", "", nil, false, doErr
 	}
 	defer resp.Body.Close()
-	e.captureResponseSession(ctx, acct, resp.Header["Set-Cookie"], resp.Header.Get("X-IG-Set-WWW-Claim"))
+	scHeaders := resp.Header["Set-Cookie"]
+	e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 }

@@ -130,7 +130,7 @@ func (e *Executor) CheckAccountHealth(ctx context.Context, acct executor.Account
 	// Step 1: Authenticated endpoint proves sessionid is truly valid (not just an anonymous public profile fetch).
 	authURL := fmt.Sprintf("%s/api/v1/accounts/edit/web_form_data/", cleanBase)
 	authRef := "https://www.instagram.com/accounts/edit/"
-	authCode, authCT, authLoc, authBody, err := e.doIGRequest(ctx, http.MethodGet, authURL, authRef, &acct, "", isMock)
+	authCode, authCT, authLoc, authBody, authSessDel, err := e.doIGRequest(ctx, http.MethodGet, authURL, authRef, &acct, "", isMock)
 	if err != nil {
 		return executor.AccountHealthResult{
 			Alive:     false,
@@ -140,10 +140,19 @@ func (e *Executor) CheckAccountHealth(ctx context.Context, acct executor.Account
 		}
 	}
 
+	// If Instagram explicitly cleared sessionid via Set-Cookie on a redirect/401/403, the session is dead.
+	if authSessDel {
+		return executor.AccountHealthResult{
+			Alive:     false,
+			Status:    "logged_out",
+			Error:     "instagram invalidated sessionid cookie (session expired/logged out)",
+			LatencyMs: time.Since(start).Milliseconds(),
+		}
+	}
+
 	// A 3xx from the authenticated endpoint is ambiguous: it can mean the session expired (redirect to
-	// /accounts/login/) OR a transient rate-limit/generic redirect. Disambiguate by inspecting the redirect
-	// target and confirming with the current_user endpoint before declaring the account logged_out, so a
-	// rate-limited session is not falsely quarantined.
+	// /accounts/login/ or /#) OR a transient redirect. Disambiguate by inspecting the redirect target
+	// and confirming with the current_user endpoint before declaring the account alive or logged_out.
 	if authCode >= 300 && authCode < 400 {
 		locLow := strings.ToLower(authLoc)
 		switch {
@@ -154,24 +163,41 @@ func (e *Executor) CheckAccountHealth(ctx context.Context, acct executor.Account
 		case strings.Contains(locLow, "/checkpoint"):
 			return executor.AccountHealthResult{Alive: false, Status: "checkpoint", Error: "web_form_data redirected to checkpoint", LatencyMs: time.Since(start).Milliseconds()}
 		default:
-			// Generic redirect (e.g. to https://www.instagram.com/#) — this is a rate-limit/transient
-			// condition, NOT a genuine logout (a real logout redirects to /accounts/login/, handled above).
-			// Keep the account alive so the health sweep can retry instead of quarantining it.
-			uid := acct.Cookies.DSUserID
-			if uid == "" {
-				uid = acct.PlatformID
+			// Generic redirect (e.g. to https://www.instagram.com/#) — confirm with current_user before assuming alive.
+			cuURL := fmt.Sprintf("%s/api/v1/accounts/current_user/?edit=true", cleanBase)
+			cuCode, cuCT, _, cuBody, cuSessDel, cuErr := e.doIGRequest(ctx, http.MethodGet, cuURL, "https://www.instagram.com/", &acct, "", isMock)
+			if cuErr == nil && cuCode == http.StatusOK && !strings.Contains(strings.ToLower(cuCT), "text/html") && !cuSessDel {
+				uid := acct.Cookies.DSUserID
+				if uid == "" {
+					uid = acct.PlatformID
+				}
+				return executor.AccountHealthResult{
+					Alive:      true,
+					IsPrivate:  false,
+					PlatformID: uid,
+					Status:     "alive",
+					Warning:    "web_form_data redirected transiently, but current_user confirmed session valid",
+					LatencyMs:  time.Since(start).Milliseconds(),
+				}
 			}
+			if cuErr == nil && (cuSessDel || (cuCode >= 300 && cuCode < 400) || cuCode == http.StatusUnauthorized || cuCode == http.StatusForbidden) {
+				return executor.AccountHealthResult{
+					Alive:     false,
+					Status:    "logged_out",
+					Error:     fmt.Sprintf("session rejected by instagram (web_form_data HTTP %d -> %s, current_user HTTP %d)", authCode, core.Sanitize(authLoc), cuCode),
+					LatencyMs: time.Since(start).Milliseconds(),
+				}
+			}
+			_ = cuBody
 			return executor.AccountHealthResult{
-				Alive:      true,
-				IsPrivate:  false,
-				PlatformID: uid,
-				Status:     "alive",
-				Warning:    "instagram generic redirect (rate-limit/transient); session considered valid",
-				LatencyMs:  time.Since(start).Milliseconds(),
+				Alive:     false,
+				Status:    "error",
+				Error:     fmt.Sprintf("web_form_data redirected (HTTP %d -> %s) and current_user check failed", authCode, core.Sanitize(authLoc)),
+				LatencyMs: time.Since(start).Milliseconds(),
 			}
 		}
 	}
-	if st, code, msg := classifyFailure(authCode, authCT, authLoc, authBody); st != "" {
+	if st, code, msg := classifyFailureWithSession(authCode, authCT, authLoc, authBody, authSessDel); st != "" {
 		return healthResultFromFailure(st, code, msg, time.Since(start).Milliseconds())
 	}
 	var formResp struct {
@@ -234,11 +260,15 @@ func (e *Executor) CheckAccountHealth(ctx context.Context, acct executor.Account
 func (e *Executor) resolveProfile(ctx context.Context, cleanBase, username string, acct *executor.AccountRuntimeContext, isMock bool, isSelf bool) (uid string, isPrivate bool, failStatus executor.ExecStatus, failCode, failMsg string, ok bool) {
 	profURL := fmt.Sprintf("%s/api/v1/users/web_profile_info/?username=%s", cleanBase, url.QueryEscape(username))
 	profRef := fmt.Sprintf("https://www.instagram.com/%s/", url.PathEscape(username))
-	statusCode, contentType, location, body, err := e.doIGRequest(ctx, http.MethodGet, profURL, profRef, acct, username, isMock)
+	statusCode, contentType, location, body, sessDel, err := e.doIGRequest(ctx, http.MethodGet, profURL, profRef, acct, username, isMock)
 	if err != nil {
 		return "", false, executor.ExecTransientError, "profile_lookup_error", core.Sanitize(err.Error()), false
 	}
 	log.Printf("[resolveProfile] @%s web_profile_info -> HTTP %d ct=%q loc=%q bodyLen=%d", username, statusCode, contentType, location, len(body))
+
+	if sessDel {
+		return "", false, executor.ExecAccountChallenge, "login_required", "instagram invalidated sessionid cookie (logged out)", false
+	}
 
 	if statusCode == http.StatusOK && !strings.Contains(strings.ToLower(contentType), "text/html") {
 		var parsed struct {
@@ -259,38 +289,45 @@ func (e *Executor) resolveProfile(ctx context.Context, cleanBase, username strin
 	// A 3xx is often just Instagram's normal redirect behavior for this endpoint, not a session issue.
 	// Fall through to the HTML fallback for 3xx responses.
 	if statusCode != http.StatusNotFound && !(statusCode >= 300 && statusCode < 400) {
-		if st, code, msg := classifyFailure(statusCode, contentType, location, body); st != "" {
+		if st, code, msg := classifyFailureWithSession(statusCode, contentType, location, body, sessDel); st != "" {
 			return "", false, st, code, msg, false
 		}
 	}
 
 	// Fallback: fetch browser profile page HTML (GET /{username}/) to extract profile_id & viewer is_private.
 	pageURL := fmt.Sprintf("%s/%s/", cleanBase, url.PathEscape(username))
-	pCode, _, pLoc, pBody, pErr := e.doIGPageRequest(ctx, pageURL, "https://www.instagram.com/", acct, isMock)
+	pCode, _, pLoc, pBody, pSessDel, pErr := e.doIGPageRequest(ctx, pageURL, "https://www.instagram.com/", acct, isMock)
 	if pErr != nil {
 		return "", false, executor.ExecTransientError, "profile_html_error", core.Sanitize(pErr.Error()), false
 	}
+	if pSessDel {
+		return "", false, executor.ExecAccountChallenge, "login_required", "instagram invalidated sessionid cookie on profile page (logged out)", false
+	}
 	// Instagram routinely answers profile URLs with 302 (canonical-form / trailing-slash
 	// redirects). Follow up to 3 hops instead of failing the whole action on the first redirect.
+	// Stop immediately on /# (home/auth bounce) or login/challenge redirects.
 	for hop := 0; pCode >= 300 && pCode < 400 && hop < 3; hop++ {
 		next := strings.TrimSpace(pLoc)
-		if next == "" {
+		if next == "" || strings.HasSuffix(next, "/#") || next == "#" {
 			break
 		}
-		if strings.Contains(next, "/accounts/login") || strings.Contains(next, "/challenge/") {
-			st, code, msg := classifyFailure(pCode, "", next, pBody)
+		if strings.Contains(next, "/accounts/login") || strings.Contains(next, "/challenge/") || strings.Contains(next, "/checkpoint") {
+			st, code, msg := classifyFailureWithSession(pCode, "", next, pBody, pSessDel)
 			return "", false, st, code, msg, false
 		}
 		if strings.HasPrefix(next, "/") {
 			next = cleanBase + next
 		}
-		pCode, _, pLoc, pBody, pErr = e.doIGPageRequest(ctx, next, "https://www.instagram.com/", acct, isMock)
+		pCode, _, pLoc, pBody, pSessDel, pErr = e.doIGPageRequest(ctx, next, "https://www.instagram.com/", acct, isMock)
 		if pErr != nil {
 			return "", false, executor.ExecTransientError, "profile_html_error", core.Sanitize(pErr.Error()), false
 		}
+		if pSessDel {
+			return "", false, executor.ExecAccountChallenge, "login_required", "instagram invalidated sessionid cookie on profile redirect (logged out)", false
+		}
 	}
 	if pCode >= 300 && pCode < 400 {
-		st, code, msg := classifyFailure(pCode, "", pLoc, pBody)
+		st, code, msg := classifyFailureWithSession(pCode, "", pLoc, pBody, pSessDel)
 		return "", false, st, code, msg, false
 	}
 	if pCode == http.StatusTooManyRequests {
@@ -312,6 +349,9 @@ func (e *Executor) resolveProfile(ctx context.Context, cleanBase, username strin
 		}
 	}
 	if uid == "" {
+		if strings.Contains(strings.ToLower(htmlStr), "not-logged-in") && strings.Contains(strings.ToLower(htmlStr), "accounts/login") {
+			return "", false, executor.ExecAccountChallenge, "login_wall_html", "instagram profile page returned login wall HTML", false
+		}
 		return "", false, executor.ExecTargetDead, "target_not_found", "target profile id not found in instagram page", false
 	}
 	if isSelf {
@@ -395,7 +435,7 @@ func (e *Executor) resolveMediaID(ctx context.Context, cleanBase, referer, short
 // executeLikeREST is the legacy REST fallback for the like action (used when GraphQL is inconclusive).
 func (e *Executor) executeLikeREST(ctx context.Context, cleanBase, referer string, acct *executor.AccountRuntimeContext, shortcode, mediaID string, isMock bool) executor.ExecResult {
 	endpoint := fmt.Sprintf("%s/api/v1/web/likes/%s/like/", cleanBase, url.PathEscape(mediaID))
-	statusCode, contentType, location, body, err := e.doIGRequest(ctx, http.MethodPost, endpoint, referer, acct, shortcode, isMock)
+	statusCode, contentType, location, body, sessDel, err := e.doIGRequest(ctx, http.MethodPost, endpoint, referer, acct, shortcode, isMock)
 	if err != nil {
 		return executor.ExecResult{
 			Status:       executor.ExecTransientError,
@@ -404,7 +444,7 @@ func (e *Executor) executeLikeREST(ctx context.Context, cleanBase, referer strin
 			ErrorMessage: core.Sanitize(err.Error()),
 		}
 	}
-	if st, code, msg := classifyFailure(statusCode, contentType, location, body); st != "" {
+	if st, code, msg := classifyFailureWithSession(statusCode, contentType, location, body, sessDel); st != "" {
 		return executor.ExecResult{
 			Status:        st,
 			TargetID:      mediaID,
@@ -435,14 +475,28 @@ func (e *Executor) executeLikeREST(ctx context.Context, cleanBase, referer strin
 	}
 }
 
+func stripXSSI(body []byte) []byte {
+	s := strings.TrimSpace(string(body))
+	s = strings.TrimPrefix(s, "for (;;);")
+	return []byte(strings.TrimSpace(s))
+}
+
 func (e *Executor) executeLikeGraphQL(ctx context.Context, cleanBase, referer string, acct *executor.AccountRuntimeContext, shortcode, mediaID string, isMock bool) executor.ExecResult {
 	likeDocID, _, _ := e.docCache.GetDocIDs(ctx, e.pool)
 	e.logGraphQL(ctx, "like", likeDocID, mediaID)
 	variables := map[string]any{
 		"media_id": mediaID,
 	}
-	statusCode, contentType, location, body, err := e.doIGGraphQL(ctx, cleanBase, likePostOpName, likeDocID, variables, referer, acct, isMock)
+	statusCode, contentType, location, body, sessDel, err := e.doIGGraphQL(ctx, cleanBase, likePostOpName, likeDocID, variables, referer, acct, isMock)
 	if err != nil {
+		if sessDel {
+			return executor.ExecResult{
+				Status:       executor.ExecAccountChallenge,
+				TargetID:     mediaID,
+				ErrorCode:    "login_required",
+				ErrorMessage: core.Sanitize(err.Error()),
+			}
+		}
 		return executor.ExecResult{
 			Status:       executor.ExecTransientError,
 			TargetID:     mediaID,
@@ -451,7 +505,20 @@ func (e *Executor) executeLikeGraphQL(ctx context.Context, cleanBase, referer st
 		}
 	}
 
-	if st, code, msg := classifyFailure(statusCode, contentType, location, body); st != "" {
+	if st, code, msg := classifyFailureWithSession(statusCode, contentType, location, body, sessDel); st != "" {
+		// An HTTP 404 or 400 on the /graphql/query endpoint itself means the GraphQL doc_id/endpoint
+		// failed — NOT that the target media is dead! Force-refresh doc_ids and fall back to REST.
+		if statusCode == http.StatusNotFound || statusCode == http.StatusBadRequest {
+			e.docCache.ForceInvalidate()
+			return executor.ExecResult{
+				Status:        executor.ExecTransientError,
+				TargetID:      mediaID,
+				HTTPStatus:    statusCode,
+				ErrorCode:     "graphql_endpoint_" + code,
+				ErrorMessage:  core.Sanitize(msg),
+				VerifiedState: false,
+			}
+		}
 		return executor.ExecResult{
 			Status:        st,
 			TargetID:      mediaID,
@@ -462,15 +529,30 @@ func (e *Executor) executeLikeGraphQL(ctx context.Context, cleanBase, referer st
 		}
 	}
 
+	cleanBody := stripXSSI(body)
 	// GraphQL like mutations typically return {"status":"ok"} or {"like":{...}}; verify success explicitly.
 	var resp struct {
 		Status string `json:"status"`
-		Like   struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Like struct {
 			Status string `json:"status"`
 		} `json:"like"`
 	}
-	_ = json.Unmarshal(body, &resp)
-	verified := strings.EqualFold(resp.Status, "ok") || strings.EqualFold(resp.Like.Status, "ok") || strings.Contains(strings.ToLower(string(body)), `"status":"ok"`)
+	_ = json.Unmarshal(cleanBody, &resp)
+	if len(resp.Errors) > 0 {
+		e.docCache.ForceInvalidate()
+		return executor.ExecResult{
+			Status:        executor.ExecTransientError,
+			TargetID:      mediaID,
+			HTTPStatus:    statusCode,
+			ErrorCode:     "graphql_execution_error",
+			ErrorMessage:  core.Sanitize(resp.Errors[0].Message),
+			VerifiedState: false,
+		}
+	}
+	verified := strings.EqualFold(resp.Status, "ok") || strings.EqualFold(resp.Like.Status, "ok") || strings.Contains(strings.ToLower(string(cleanBody)), `"status":"ok"`)
 	if !verified {
 		return executor.ExecResult{
 			Status:        executor.ExecTransientError,
@@ -492,7 +574,7 @@ func (e *Executor) executeLikeGraphQL(ctx context.Context, cleanBase, referer st
 
 func (e *Executor) lookupMediaIDFallback(ctx context.Context, cleanBase, shortcode, referer string, acct *executor.AccountRuntimeContext, isMock bool) (string, error) {
 	metaURL := fmt.Sprintf("%s/p/%s/?__a=1&__d=dis", cleanBase, url.PathEscape(shortcode))
-	code, _, _, body, err := e.doIGRequest(ctx, http.MethodGet, metaURL, referer, acct, shortcode, isMock)
+	code, _, _, body, _, err := e.doIGRequest(ctx, http.MethodGet, metaURL, referer, acct, shortcode, isMock)
 	if err != nil || code >= 400 {
 		return "", fmt.Errorf("media lookup failed (http %d)", code)
 	}
@@ -587,8 +669,16 @@ func (e *Executor) executeFollowGraphQL(ctx context.Context, cleanBase, referer 
 	variables := map[string]any{
 		"user_id": targetUID,
 	}
-	statusCode, contentType, location, body, err := e.doIGGraphQL(ctx, cleanBase, followUserOpName, followDocID, variables, referer, acct, isMock)
+	statusCode, contentType, location, body, sessDel, err := e.doIGGraphQL(ctx, cleanBase, followUserOpName, followDocID, variables, referer, acct, isMock)
 	if err != nil {
+		if sessDel {
+			return executor.ExecResult{
+				Status:       executor.ExecAccountChallenge,
+				TargetID:     targetUID,
+				ErrorCode:    "login_required",
+				ErrorMessage: core.Sanitize(err.Error()),
+			}
+		}
 		return executor.ExecResult{
 			Status:       executor.ExecTransientError,
 			TargetID:     targetUID,
@@ -596,7 +686,18 @@ func (e *Executor) executeFollowGraphQL(ctx context.Context, cleanBase, referer 
 			ErrorMessage: core.Sanitize(err.Error()),
 		}
 	}
-	if st, code, msg := classifyFailure(statusCode, contentType, location, body); st != "" {
+	if st, code, msg := classifyFailureWithSession(statusCode, contentType, location, body, sessDel); st != "" {
+		if statusCode == http.StatusNotFound || statusCode == http.StatusBadRequest {
+			e.docCache.ForceInvalidate()
+			return executor.ExecResult{
+				Status:        executor.ExecTransientError,
+				TargetID:      targetUID,
+				HTTPStatus:    statusCode,
+				ErrorCode:     "graphql_endpoint_" + code,
+				ErrorMessage:  core.Sanitize(msg),
+				VerifiedState: false,
+			}
+		}
 		return executor.ExecResult{
 			Status:        st,
 			TargetID:      targetUID,
@@ -607,22 +708,37 @@ func (e *Executor) executeFollowGraphQL(ctx context.Context, cleanBase, referer 
 		}
 	}
 
+	cleanBody := stripXSSI(body)
 	// GraphQL follow mutations return {"status":"ok","friendship_status":{"following":true,...}} or
 	// {"friendship_status":{...}}; verify the follow actually took effect (following==true).
 	var resp struct {
-		Status           string `json:"status"`
-		Result           string `json:"result"`
+		Status string `json:"status"`
+		Result string `json:"result"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 		FriendshipStatus struct {
 			Following       bool `json:"following"`
 			OutgoingRequest bool `json:"outgoing_request"`
 		} `json:"friendship_status"`
 	}
-	_ = json.Unmarshal(body, &resp)
+	_ = json.Unmarshal(cleanBody, &resp)
+	if len(resp.Errors) > 0 {
+		e.docCache.ForceInvalidate()
+		return executor.ExecResult{
+			Status:        executor.ExecTransientError,
+			TargetID:      targetUID,
+			HTTPStatus:    statusCode,
+			ErrorCode:     "graphql_execution_error",
+			ErrorMessage:  core.Sanitize(resp.Errors[0].Message),
+			VerifiedState: false,
+		}
+	}
 
 	verified := strings.EqualFold(resp.Status, "ok") ||
 		strings.EqualFold(resp.Result, "following") ||
 		resp.FriendshipStatus.Following ||
-		strings.Contains(strings.ToLower(string(body)), `"following":true`)
+		strings.Contains(strings.ToLower(string(cleanBody)), `"following":true`)
 	if !verified {
 		return executor.ExecResult{
 			Status:        executor.ExecTransientError,
@@ -656,7 +772,7 @@ func (e *Executor) executeFollowGraphQL(ctx context.Context, cleanBase, referer 
 // executeFollowREST is the legacy REST fallback for the follow action (used when GraphQL is inconclusive).
 func (e *Executor) executeFollowREST(ctx context.Context, cleanBase, referer string, acct *executor.AccountRuntimeContext, targetUser, targetUID string, isMock bool) executor.ExecResult {
 	followURL := fmt.Sprintf("%s/api/v1/web/friendships/%s/follow/", cleanBase, url.PathEscape(targetUID))
-	fCode, fCT, fLoc, fBody, err := e.doIGRequest(ctx, http.MethodPost, followURL, referer, acct, targetUser, isMock)
+	fCode, fCT, fLoc, fBody, fSessDel, err := e.doIGRequest(ctx, http.MethodPost, followURL, referer, acct, targetUser, isMock)
 	if err != nil {
 		return executor.ExecResult{
 			Status:       executor.ExecTransientError,
@@ -665,7 +781,7 @@ func (e *Executor) executeFollowREST(ctx context.Context, cleanBase, referer str
 			ErrorMessage: core.Sanitize(err.Error()),
 		}
 	}
-	if st, code, msg := classifyFailure(fCode, fCT, fLoc, fBody); st != "" {
+	if st, code, msg := classifyFailureWithSession(fCode, fCT, fLoc, fBody, fSessDel); st != "" {
 		return executor.ExecResult{
 			Status:        st,
 			TargetID:      targetUID,
@@ -725,7 +841,7 @@ func (e *Executor) executeFollowREST(ctx context.Context, cleanBase, referer str
 	}
 }
 
-func (e *Executor) doIGRequest(ctx context.Context, method, endpoint, referer string, acct *executor.AccountRuntimeContext, targetHint string, isMock bool) (statusCode int, contentType string, location string, body []byte, err error) {
+func (e *Executor) doIGRequest(ctx context.Context, method, endpoint, referer string, acct *executor.AccountRuntimeContext, targetHint string, isMock bool) (statusCode int, contentType string, location string, body []byte, sessionDeleted bool, err error) {
 	claim := strings.TrimSpace(acct.IGWWWClaim)
 	if claim == "" {
 		claim = "0"
@@ -738,7 +854,7 @@ func (e *Executor) doIGRequest(ctx context.Context, method, endpoint, referer st
 		// Local sandbox hits httptest loopback without dialing external proxy, with redirects disabled to test 302 detection.
 		req, reqErr := http.NewRequestWithContext(ctx, method, endpoint, nil)
 		if reqErr != nil {
-			return 0, "", "", nil, reqErr
+			return 0, "", "", nil, false, reqErr
 		}
 		setIGHeadersStd(req.Header, method, referer, claim, *acct, targetHint)
 		client := &http.Client{
@@ -749,24 +865,25 @@ func (e *Executor) doIGRequest(ctx context.Context, method, endpoint, referer st
 		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
-			return 0, "", "", nil, doErr
+			return 0, "", "", nil, false, doErr
 		}
 		defer resp.Body.Close()
 
-		e.captureResponseSession(ctx, acct, resp.Header.Values("Set-Cookie"), resp.Header.Get("X-IG-Set-WWW-Claim"))
+		scHeaders := resp.Header.Values("Set-Cookie")
+		e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 
 		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 	}
 
 	// LIVE mode: pooled sticky JA3/TLS client per account (HTTP/2 connection & TLS ticket reuse, cookie jar disabled).
 	tlsClient, spec, poolErr := e.pool.GetOrCreate(acct.AccountID, acct.TLSProfile, acct.ProxyURL, 25)
 	if poolErr != nil {
-		return 0, "", "", nil, poolErr
+		return 0, "", "", nil, false, poolErr
 	}
 	req, reqErr := fhttp.NewRequestWithContext(ctx, method, endpoint, nil)
 	if reqErr != nil {
-		return 0, "", "", nil, reqErr
+		return 0, "", "", nil, false, reqErr
 	}
 	ua := acct.UserAgent
 	if ua == "" {
@@ -841,22 +958,23 @@ func (e *Executor) doIGRequest(ctx context.Context, method, endpoint, referer st
 
 	resp, doErr := tlsClient.Do(req)
 	if doErr != nil {
-		return 0, "", "", nil, doErr
+		return 0, "", "", nil, false, doErr
 	}
 	defer resp.Body.Close()
 
-	e.captureResponseSession(ctx, acct, resp.Header["Set-Cookie"], resp.Header.Get("X-IG-Set-WWW-Claim"))
+	scHeaders := resp.Header["Set-Cookie"]
+	e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 
 	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 }
 
 // doIGPageRequest fetches an Instagram document URL using browser navigate headers (for profile HTML hydration fallback).
-func (e *Executor) doIGPageRequest(ctx context.Context, pageURL, referer string, acct *executor.AccountRuntimeContext, isMock bool) (statusCode int, contentType string, location string, body []byte, err error) {
+func (e *Executor) doIGPageRequest(ctx context.Context, pageURL, referer string, acct *executor.AccountRuntimeContext, isMock bool) (statusCode int, contentType string, location string, body []byte, sessionDeleted bool, err error) {
 	if isMock {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 		if reqErr != nil {
-			return 0, "", "", nil, reqErr
+			return 0, "", "", nil, false, reqErr
 		}
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 		req.Header.Set("Cookie", acct.Cookies.HeaderString())
@@ -869,21 +987,22 @@ func (e *Executor) doIGPageRequest(ctx context.Context, pageURL, referer string,
 		}
 		resp, doErr := c.Do(req)
 		if doErr != nil {
-			return 0, "", "", nil, doErr
+			return 0, "", "", nil, false, doErr
 		}
 		defer resp.Body.Close()
-		e.captureResponseSession(ctx, acct, resp.Header.Values("Set-Cookie"), resp.Header.Get("X-IG-Set-WWW-Claim"))
+		scHeaders := resp.Header.Values("Set-Cookie")
+		e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+		return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 	}
 
 	tlsClient, spec, poolErr := e.pool.GetOrCreate(acct.AccountID, acct.TLSProfile, acct.ProxyURL, 25)
 	if poolErr != nil {
-		return 0, "", "", nil, poolErr
+		return 0, "", "", nil, false, poolErr
 	}
 	req, reqErr := fhttp.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if reqErr != nil {
-		return 0, "", "", nil, reqErr
+		return 0, "", "", nil, false, reqErr
 	}
 	ua := acct.UserAgent
 	if ua == "" {
@@ -911,12 +1030,13 @@ func (e *Executor) doIGPageRequest(ctx context.Context, pageURL, referer string,
 	}
 	resp, doErr := tlsClient.Do(req)
 	if doErr != nil {
-		return 0, "", "", nil, doErr
+		return 0, "", "", nil, false, doErr
 	}
 	defer resp.Body.Close()
-	e.captureResponseSession(ctx, acct, resp.Header["Set-Cookie"], resp.Header.Get("X-IG-Set-WWW-Claim"))
+	scHeaders := resp.Header["Set-Cookie"]
+	e.captureResponseSession(ctx, acct, scHeaders, resp.Header.Get("X-IG-Set-WWW-Claim"))
 	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, readErr
+	return resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Location"), b, hasDeletedSessionCookie(scHeaders), readErr
 }
 
 // captureResponseSession merges Set-Cookie rotations & x-ig-set-www-claim into acct and persists to AES-256-GCM vault.
@@ -979,7 +1099,37 @@ func buildPostReferer(rawURL, shortcode string) string {
 	return fmt.Sprintf("https://www.instagram.com/p/%s/", url.PathEscape(shortcode))
 }
 
+// hasDeletedSessionCookie returns true when Instagram's Set-Cookie header explicitly clears sessionid
+// (empty value, "deleted", Max-Age <= 0, or expired timestamp such as 1970-01-01).
+func hasDeletedSessionCookie(setCookieHeaders []string) bool {
+	if len(setCookieHeaders) == 0 {
+		return false
+	}
+	parsed := (&http.Response{Header: http.Header{"Set-Cookie": setCookieHeaders}}).Cookies()
+	now := time.Now()
+	for _, ck := range parsed {
+		if ck == nil || !strings.EqualFold(strings.TrimSpace(ck.Name), "sessionid") {
+			continue
+		}
+		val := strings.Trim(strings.TrimSpace(ck.Value), `"`)
+		if val == "" || strings.EqualFold(val, "deleted") || ck.MaxAge < 0 {
+			return true
+		}
+		if !ck.Expires.IsZero() && ck.Expires.Before(now.Add(-time.Hour)) {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyFailure(statusCode int, contentType, location string, body []byte) (executor.ExecStatus, string, string) {
+	return classifyFailureWithSession(statusCode, contentType, location, body, false)
+}
+
+func classifyFailureWithSession(statusCode int, contentType, location string, body []byte, sessionDeleted bool) (executor.ExecStatus, string, string) {
+	if sessionDeleted {
+		return executor.ExecAccountChallenge, "login_required", "instagram invalidated sessionid cookie (session expired/logged out)"
+	}
 	// Catch HTTP 301/302/303/307/308 redirects to /accounts/login/, /challenge/, /checkpoint/ directly!
 	if statusCode >= 300 && statusCode < 400 {
 		locLow := strings.ToLower(location)
@@ -991,9 +1141,8 @@ func classifyFailure(statusCode int, contentType, location string, body []byte) 
 		case strings.Contains(locLow, "/accounts/login") || strings.Contains(locLow, "login"):
 			return executor.ExecAccountChallenge, "login_required", "instagram redirected to login page (HTTP 302)"
 		default:
-			// Generic 3xx (e.g. redirect to https://www.instagram.com/#) is a transient redirect,
-			// not a hard auth wall. Treat as transient so the action is retried without a long
-			// cooldown, avoiding the account getting stuck in repeated cooldowns.
+			// Generic 3xx (e.g. redirect to https://www.instagram.com/#) without sessionid deletion
+			// is treated as transient so the action can be retried.
 			return executor.ExecTransientError, "unexpected_redirect", fmt.Sprintf("instagram returned HTTP %d redirect (transient; will retry)", statusCode)
 		}
 	}
