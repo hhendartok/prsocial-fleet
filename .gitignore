@@ -1,0 +1,22 @@
+# Secrets & runtime env
+.env
+.env.*
+!.env.example
+
+# SQLite databases & WAL/SHM files
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Binaries & build artifacts
+bin/
+prsocial-fleet
+*.exe
+*.out
+coverage.out
+
+# Logs & temporary files
+logs/
+*.log
+.DS_Store

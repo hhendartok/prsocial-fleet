@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PR.SOCIAL Fleet — Cyber-Command Center</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- LOGIN OVERLAY -->
+  <div id="login-view" class="login-wrap hidden">
+    <form id="login-form" class="glass-card login-card">
+      <div class="brand-lockup">
+        <div class="brand-orb"></div>
+        <div>
+          <h1>PR.SOCIAL Fleet</h1>
+          <p class="muted">Obsidian Cyber-Command · Worker API v1</p>
+        </div>
+      </div>
+      <label class="field">
+        <span>Username Admin</span>
+        <input type="text" id="login-user" autocomplete="username" required placeholder="admin">
+      </label>
+      <label class="field">
+        <span>Password Admin</span>
+        <input type="password" id="login-pass" autocomplete="current-password" required placeholder="••••••••••••">
+      </label>
+      <div id="login-err" class="banner banner-danger hidden"></div>
+      <button type="submit" class="btn btn-violet btn-block">Masuk Command Center</button>
+    </form>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-lockup">
+          <div class="brand-orb"></div>
+          <div>
+            <div class="brand-title">PR.SOCIAL Fleet</div>
+            <div class="brand-sub" id="sidebar-mode-sub">MOCK SANDBOX</div>
+          </div>
+        </div>
+        <nav class="nav-list" id="desktop-nav">
+          <button class="nav-btn active" data-tab="overview">
+            <span class="nav-ico">◈</span><span>Overview</span>
+          </button>
+          <button class="nav-btn" data-tab="accounts">
+            <span class="nav-ico">❖</span><span>Accounts &amp; Proxies</span>
+          </button>
+          <button class="nav-btn" data-tab="tasks">
+            <span class="nav-ico">⚡</span><span>Tasks &amp; Live Logs</span>
+          </button>
+          <button class="nav-btn" data-tab="finance">
+            <span class="nav-ico">◆</span><span>Finance &amp; Withdraw</span>
+          </button>
+          <button class="nav-btn" data-tab="settings">
+            <span class="nav-ico">⚙</span><span>Settings</span>
+          </button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div class="mini-telemetry">
+          <div class="mini-row"><span>SSE Stream</span><span id="sse-indicator" class="pill pill-muted">CONNECTING</span></div>
+          <div class="mini-row"><span>Worker Pool</span><strong class="mono" id="sidebar-threads">0 / 10</strong></div>
+        </div>
+        <button id="btn-logout" class="btn btn-ghost btn-sm btn-block">Keluar Sesi</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <!-- TOP STATUS BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h2 id="page-title">Overview</h2>
+          <div class="status-cluster">
+            <span class="live-chip" id="live-sse-chip"><span class="pulse-dot"></span><span id="live-sse-text">SSE</span></span>
+            <span id="badge-mode" class="pill pill-amber">MOCK</span>
+            <span id="badge-workmode" class="pill pill-cyan">FLEETS</span>
+            <span id="badge-worker" class="pill pill-muted">STOPPED</span>
+            <span class="pill pill-violet" id="badge-threads">Threads: 0 / 10</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-global-start" class="btn btn-emerald btn-sm">▶ Start Worker</button>
+          <button id="btn-global-stop" class="btn btn-rose btn-sm">■ Stop</button>
+        </div>
+      </header>
+
+      <!-- GLOBAL BULK PROGRESS BANNER (SSE) -->
+      <div id="bulk-progress-bar" class="bulk-progress hidden">
+        <div class="bulk-progress-head">
+          <span id="bulk-progress-label">Menjalankan tugas paralel...</span>
+          <strong class="mono" id="bulk-progress-pct">0%</strong>
+        </div>
+        <div class="prog-track"><div id="bulk-progress-fill" class="prog-fill prog-violet" style="width:0%"></div></div>
+      </div>
+
+      <div id="toast-bar" class="toast hidden"></div>
+
+      <main class="content">
+        <!-- ==================== TAB 1: OVERVIEW (COMMAND CENTER) ==================== -->
+        <section id="tab-overview" class="tab-panel active">
+          <!-- HERO ROW: Fleet Health Arc Gauge + 4 KPI Cards with Micro-Sparklines -->
+          <div class="hero-grid">
+            <div class="glass-card gauge-card">
+              <div class="card-kicker">FLEET HEALTH SCORE</div>
+              <div class="gauge-wrap" id="fleet-health-gauge"></div>
+              <div class="gauge-chips" id="gauge-chips">
+                <span class="chip chip-emerald">Ready <b>0</b></span>
+                <span class="chip chip-amber">Confirm <b>0</b></span>
+                <span class="chip chip-cyan">Warm <b>0</b></span>
+                <span class="chip chip-amber">Cool <b>0</b></span>
+                <span class="chip chip-rose">Quar <b>0</b></span>
+              </div>
+            </div>
+
+            <div class="kpi-grid-4">
+              <div class="glass-card kpi-card kpi-cyan">
+                <div class="kpi-top">
+                  <span class="card-kicker">TASKS 24H</span>
+                  <span class="pill pill-cyan" id="kpi-sr-badge">100% OK</span>
+                </div>
+                <div class="kpi-val mono" id="kpi-tasks-24h">0</div>
+                <div class="kpi-sub" id="kpi-tasks-split">Like: 0 · Follow: 0 · Fail: 0</div>
+                <div class="sparkline-box" id="spark-tasks"></div>
+              </div>
+
+              <div class="glass-card kpi-card kpi-amber">
+                <div class="kpi-top">
+                  <span class="card-kicker">FROZEN 24–48H UTC</span>
+                  <span class="pill pill-amber">HOLD</span>
+                </div>
+                <div class="kpi-val mono text-amber" id="kpi-frozen">$0.0000</div>
+                <div class="kpi-sub" id="kpi-frozen-sub">On Check: $0.0000 · Today: $0.0000</div>
+                <div class="sparkline-box" id="spark-frozen"></div>
+              </div>
+
+              <div class="glass-card kpi-card kpi-emerald">
+                <div class="kpi-top">
+                  <span class="card-kicker">WITHDRAWABLE NET</span>
+                  <span class="pill pill-rose hidden" id="kpi-return-badge">RISK</span>
+                </div>
+                <div class="kpi-val mono text-emerald" id="kpi-withdrawable">$0.0000</div>
+                <div class="kpi-sub" id="kpi-return-risk">Return Risk: $0.0000</div>
+                <div class="sparkline-box" id="spark-earn"></div>
+              </div>
+
+              <div class="glass-card kpi-card kpi-violet">
+                <div class="kpi-top">
+                  <span class="card-kicker">PR.SOCIAL API &amp; QUOTA</span>
+                  <span class="pill pill-emerald" id="kpi-api-pill">STANDBY</span>
+                </div>
+                <div class="rate-bars">
+                  <div class="rbar-row">
+                    <span>Work</span>
+                    <div class="prog-track"><div id="bar-work" class="prog-fill prog-cyan" style="width:0%"></div></div>
+                    <code id="lbl-work">0/55</code>
+                  </div>
+                  <div class="rbar-row">
+                    <span>Report</span>
+                    <div class="prog-track"><div id="bar-report" class="prog-fill prog-violet" style="width:0%"></div></div>
+                    <code id="lbl-report">0/55</code>
+                  </div>
+                  <div class="rbar-row">
+                    <span>Daily</span>
+                    <div class="prog-track"><div id="bar-daily" class="prog-fill prog-emerald" style="width:0%"></div></div>
+                    <code id="lbl-daily">0/25k</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TELEMETRY CHARTS ROW -->
+          <div class="split-grid-2">
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>24h Activity Telemetry</h3>
+                  <p class="muted" id="area-chart-sub">Cyan = Tasks Completed · Rose = Errors / Cooldown</p>
+                </div>
+                <div class="seg-toggle">
+                  <button class="seg-btn active" id="btn-chart-tasks">Tasks</button>
+                  <button class="seg-btn" id="btn-chart-usd">Earning $</button>
+                </div>
+              </div>
+              <div id="area-chart-24h" class="svg-chart-wrap"></div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>Action Distribution &amp; 14d UTC</h3>
+                  <p class="muted">Cyan = Like · Violet = Follow · Rose = Skip/Cancel</p>
+                </div>
+              </div>
+              <div id="action-dist-bar" class="dist-box"></div>
+              <div class="sub-label">14-Day UTC Earning (Amber = Frozen · Emerald = Withdrawable)</div>
+              <div id="overview-chart" class="chart-box-14d"></div>
+            </div>
+          </div>
+
+          <!-- LIVE ACTIVE THREADS + RECENT INCIDENTS -->
+          <div class="split-grid-2">
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>Live Active Worker Threads</h3>
+                  <p class="muted">Eksekusi paralel goroutine real-time per akun &amp; sticky proxy</p>
+                </div>
+                <span class="pill pill-cyan" id="threads-live-count">0 active</span>
+              </div>
+              <div id="active-threads-list" class="threads-list"></div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>Recent Alerts &amp; Incidents</h3>
+                  <p class="muted">Challenge, cooldown, proxy dead, flood/429 &amp; private warning</p>
+                </div>
+                <button class="btn btn-ghost btn-xs" id="btn-refresh-alerts">Refresh</button>
+              </div>
+              <div id="recent-alerts-feed" class="alerts-feed"></div>
+            </div>
+          </div>
+
+          <!-- COMPACT COLLAPSIBLE MOCK SANDBOX PANEL (Hidden in LIVE mode) -->
+          <details id="mock-panel" class="glass-card mock-collapsible" open>
+            <summary class="mock-summary">
+              <div class="btn-row">
+                <span class="pill pill-amber">MOCK SANDBOX</span>
+                <strong>Panel Simulasi Protokol PR.SOCIAL &amp; IG</strong>
+                <span class="muted">Skenario aktif: <code id="mock-active-scenario">normal</code></span>
+              </div>
+              <span class="muted mono" id="mock-stats-line">Settled: 0 · Linked: 0</span>
+            </summary>
+            <div class="mock-body">
+              <div class="btn-row">
+                <button class="btn btn-violet btn-sm" id="btn-mock-seed">+ Seed 3 Akun Demo</button>
+                <button class="btn btn-cyan btn-sm" id="btn-mock-tick">⚡ Jalankan 1 Siklus (Tick)</button>
+              </div>
+              <div class="scenario-grid">
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="normal">Normal (Lancar)</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="flood">Flood + RetryAfter</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="http_429">HTTP 429 IP Flood</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="empty">Empty (Cooldown 60s)</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="not_confirmed">Not Confirmed Exam</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="dead_account">Akun Mati (Return)</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="ttl_expire">TTL Expire</button>
+                <button class="btn btn-ghost btn-xs mock-sc-btn" data-sc="redis_down">Redis Offline</button>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- ==================== TAB 2: ACCOUNTS & PROXIES ==================== -->
+        <section id="tab-accounts" class="tab-panel">
+          <div class="subtab-bar">
+            <button class="subtab-btn active" data-subtab="accounts">Accounts Armada <span class="count-tag" id="cnt-sub-acc">0</span></button>
+            <button class="subtab-btn" data-subtab="proxies">Proxy Pool (HTTP / HTTPS / SOCKS5) <span class="count-tag" id="cnt-sub-proxy">0</span></button>
+          </div>
+
+          <!-- SUB-TAB A: ACCOUNTS -->
+          <div id="subtab-accounts" class="subtab-panel active">
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>Tambah Akun Instagram (Vault AES-256-GCM)</h3>
+                  <p class="muted">Auto-extract ds_user_id, csrftoken, sessionid · Sticky proxy &amp; TLS/JA3 profile</p>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-cyan btn-sm" id="btn-sync-prsocial">Sync PR.SOCIAL</button>
+                  <button class="btn btn-violet btn-sm" id="btn-open-bulk">+ Bulk Import</button>
+                </div>
+              </div>
+              <form id="add-account-form" class="form-grid">
+                <input type="text" id="acc-username" placeholder="Username IG (@user_one)" required>
+                <input type="text" id="acc-cookie" placeholder="Cookie (sessionid=...; csrftoken=...)" required>
+                <input type="text" id="acc-proxy" placeholder="Sticky Proxy opsional (host:port:u:p / socks5://...)">
+                <select id="acc-proxy-scheme">
+                  <option value="auto">Proto Proxy: Auto</option>
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+                <input type="text" id="acc-country" placeholder="Negara (US/ID)" maxlength="2">
+                <input type="number" id="acc-age" placeholder="Umur (hari)" min="0" value="0">
+                <button type="submit" class="btn btn-violet">Tambah Akun</button>
+              </form>
+            </div>
+
+            <!-- FILTER PILLS + SEARCH + BULK ACTION BAR -->
+            <div class="glass-card toolbar-card">
+              <div class="filter-row">
+                <div class="filter-pills" id="acc-filter-pills">
+                  <button class="fpill active" data-filter="all">All</button>
+                  <button class="fpill" data-filter="active">Active</button>
+                  <button class="fpill" data-filter="warming">Warming</button>
+                  <button class="fpill" data-filter="confirm">Confirm</button>
+                  <button class="fpill" data-filter="cooldown">Cooldown</button>
+                  <button class="fpill" data-filter="challenge">Challenge</button>
+                  <button class="fpill" data-filter="disabled">Disabled</button>
+                </div>
+                <input type="text" id="acc-search" placeholder="Cari @username / UID / proxy..." class="search-inp">
+              </div>
+              <div class="bulk-bar">
+                <label class="select-all-lbl">
+                  <input type="checkbox" id="acc-select-all">
+                  <span id="acc-selected-count">0 dipilih</span>
+                </label>
+                <div class="btn-row">
+                  <button class="btn btn-cyan btn-xs" id="btn-bulk-test-ig">⚡ Bulk Test IG (Paralel)</button>
+                  <button class="btn btn-emerald btn-xs" id="btn-bulk-resume">▶ Bulk Resume</button>
+                  <button class="btn btn-amber btn-xs" id="btn-bulk-pause">❚❚ Bulk Pause</button>
+                  <select id="bulk-assign-proxy-select" class="compact-select">
+                    <option value="">Assign Proxy...</option>
+                  </select>
+                  <button class="btn btn-ghost btn-xs" id="btn-bulk-assign-proxy">Terapkan Proxy</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- RICH ACCOUNT CARDS GRID -->
+            <div id="accounts-cards-grid" class="accounts-grid"></div>
+          </div>
+
+          <!-- SUB-TAB B: PROXY POOL -->
+          <div id="subtab-proxies" class="subtab-panel">
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>Multi-Protocol Sticky Proxy Pool</h3>
+                  <p class="muted">Dukungan penuh HTTP, HTTPS (TLS), &amp; SOCKS5 (auth &amp; exit IP verification)</p>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-violet btn-sm" id="btn-open-bulk-proxy">+ Bulk Import Proxy</button>
+                  <button class="btn btn-cyan btn-sm" id="btn-check-proxies">⚡ Test All Proxies (Paralel)</button>
+                </div>
+              </div>
+              <form id="add-proxy-form" class="form-grid">
+                <select id="proxy-scheme">
+                  <option value="auto">Auto-detect URI</option>
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS (TLS)</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+                <input type="text" id="proxy-str" placeholder="socks5://u:p@host:port atau host:port:u:p" required>
+                <input type="text" id="proxy-country" placeholder="Negara (US/ID)" maxlength="2">
+                <input type="text" id="proxy-label" placeholder="Label opsional">
+                <button type="submit" class="btn btn-violet">Tambah Proxy</button>
+              </form>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Protokol</th>
+                      <th>Endpoint &amp; Auth</th>
+                      <th>Exit IP</th>
+                      <th>Status &amp; Latensi</th>
+                      <th>Akun</th>
+                      <th>Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody id="proxies-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: TASKS & LIVE LOGS ==================== -->
+        <section id="tab-tasks" class="tab-panel">
+          <div class="glass-card">
+            <div class="card-head">
+              <div>
+                <h3>Live Incoming Assignments &amp; TTL 600s</h3>
+                <p class="muted">Antrean order Fleets/Single, verifikasi respons JSON &amp; micro-batch /report</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-tasks">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Order</th>
+                    <th>Akun</th>
+                    <th>Aksi &amp; Target</th>
+                    <th>Reward</th>
+                    <th>Status</th>
+                    <th>TTL</th>
+                  </tr>
+                </thead>
+                <tbody id="assignments-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-head">
+              <div>
+                <h3>Streaming Telemetry Logs (SSE)</h3>
+                <p class="muted">Klik baris untuk inspeksi payload ter-sanitasi · Zero secret leakage</p>
+              </div>
+              <div class="btn-row">
+                <select id="log-comp-filter" class="compact-select">
+                  <option value="">Semua Komponen</option>
+                  <option value="ig_exec">ig_exec</option>
+                  <option value="scheduler">scheduler</option>
+                  <option value="api">api</option>
+                  <option value="account">account</option>
+                  <option value="ledger">ledger</option>
+                  <option value="mock">mock</option>
+                </select>
+                <select id="log-level-filter" class="compact-select">
+                  <option value="">Semua Level</option>
+                  <option value="info">INFO</option>
+                  <option value="warn">WARN</option>
+                  <option value="error">ERROR</option>
+                </select>
+                <input type="text" id="log-search" placeholder="Cari @akun / event..." class="search-inp-sm">
+                <button class="btn btn-ghost btn-xs" id="btn-pause-logs">Pause Auto-Scroll</button>
+              </div>
+            </div>
+            <div id="live-log-console" class="log-console"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 4: FINANCE & WITHDRAW GUARD ==================== -->
+        <section id="tab-finance" class="tab-panel">
+          <!-- WITHDRAW BANNER -->
+          <div id="withdraw-status-banner" class="withdraw-banner banner-warn">
+            <div>
+              <div class="card-kicker">WITHDRAWAL GUARD STATUS</div>
+              <h3 id="withdraw-banner-title">Jalankan Pre-Withdraw Health Check sebelum tarik saldo di PR.SOCIAL</h3>
+              <p class="muted" id="withdraw-banner-desc">Memastikan seluruh akun penyumbang hidup &amp; menghindari SOFTWARE_CHECKING / SOFTWARE_RETURN_NEEDED</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-violet btn-sm" id="btn-pre-withdraw">⚡ Run Pre-Withdraw Check (Paralel)</button>
+              <button class="btn btn-emerald btn-sm" id="btn-open-withdraw">Catat Withdraw Selesai</button>
+            </div>
+          </div>
+
+          <!-- 48H UTC HOLD BREAKDOWN -->
+          <div class="glass-card">
+            <div class="card-head">
+              <div>
+                <h3>Visual 48h UTC Hold Breakdown (SOFTWARE_HOLD)</h3>
+                <p class="muted" id="fin-utc-dates">Hari ini UTC + Kemarin UTC dibekukan 24–48 jam · &le; UTC-2 siap tarik</p>
+              </div>
+              <div class="mono" id="fin-total-unpaid">Unpaid: $0.0000</div>
+            </div>
+            <div class="hold-stacked-bar" id="hold-stacked-bar">
+              <div class="hold-seg hold-today" id="hold-seg-today" style="width:0%"></div>
+              <div class="hold-seg hold-yest" id="hold-seg-yest" style="width:0%"></div>
+              <div class="hold-seg hold-ready" id="hold-seg-ready" style="width:0%"></div>
+            </div>
+            <div class="hold-legend">
+              <span><i class="dot dot-amber"></i>Today UTC Frozen: <b class="mono" id="fin-today">$0.0000</b></span>
+              <span><i class="dot dot-orange"></i>Yesterday UTC Frozen: <b class="mono" id="fin-yest">$0.0000</b></span>
+              <span><i class="dot dot-emerald"></i>Withdrawable Net: <b class="mono" id="fin-withdrawable">$0.0000</b></span>
+              <span><i class="dot dot-rose"></i>Return Risk: <b class="mono text-rose" id="fin-return-risk">$0.0000</b></span>
+              <span><i class="dot dot-cyan"></i>Paid Out: <b class="mono" id="fin-paid-out">$0.0000</b></span>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <h3>Kontribusi Saldo per Akun Sejak Payout Terakhir</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Akun Penyumbang</th>
+                    <th>Status</th>
+                    <th>Earning Siklus Ini</th>
+                    <th>Risiko Withdraw</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="finance-accounts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <h3>Riwayat Siklus Payout &amp; Return Deduction</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Jenis</th>
+                    <th>Nominal</th>
+                    <th>Catatan</th>
+                    <th>Waktu UTC</th>
+                  </tr>
+                </thead>
+                <tbody id="payouts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 5: SETTINGS (HOT-RELOAD) ==================== -->
+        <section id="tab-settings" class="tab-panel">
+          <form id="settings-form" class="settings-sections">
+            <!-- CARD 1: MODE & PR.SOCIAL API -->
+            <div class="glass-card">
+              <div class="card-head">
+                <div>
+                  <h3>1. Mode &amp; PR.SOCIAL API</h3>
+                  <p class="muted">Hot-reload tanpa restart binary · Token terenkripsi AES-256-GCM</p>
+                </div>
+                <button type="button" class="btn btn-cyan btn-xs" id="btn-test-api-health">Test API Health</button>
+              </div>
+              <div class="settings-grid">
+                <label class="field">
+                  <span>Mode Operasi</span>
+                  <select id="set-mode">
+                    <option value="mock">MOCK (Sandbox Lokal Aman)</option>
+                    <option value="live">LIVE (https://api.pr.social)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Mode Worker API</span>
+                  <select id="set-work-mode">
+                    <option value="fleets">Fleets Batch (/getOrders + /report)</option>
+                    <option value="single">Single Classic (/getOrder + /check)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>PR.SOCIAL API Token (Write-Only: <strong id="set-token-mask">kosong</strong>)</span>
+                  <input type="password" id="set-api-token" placeholder="prsa_... (kosongkan jika tidak ganti)">
+                </label>
+                <label class="field">
+                  <span>Live Base URL</span>
+                  <input type="text" id="set-base-url" value="https://api.pr.social/api/v1">
+                </label>
+              </div>
+            </div>
+
+            <!-- CARD 2: MULTI-THREADING & CONCURRENCY -->
+            <div class="glass-card">
+              <h3>2. Multi-Threading &amp; Micro-Batch Reporter</h3>
+              <div class="settings-grid">
+                <label class="field">
+                  <span>Worker Threads (1–100 paralel)</span>
+                  <input type="number" id="set-worker-threads" min="1" max="100">
+                </label>
+                <label class="field">
+                  <span>Healthcheck Threads (Bulk Test &amp; Pre-Withdraw)</span>
+                  <input type="number" id="set-health-threads" min="1" max="50">
+                </label>
+                <label class="field">
+                  <span>Batch Pull Size (/getOrders maks 200)</span>
+                  <input type="number" id="set-batch" min="1" max="200">
+                </label>
+                <label class="field">
+                  <span>Report Flush (Item / Detik)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-flush-size" min="1" max="500" placeholder="Item">
+                    <input type="number" id="set-flush-sec" min="1" max="60" placeholder="Detik">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Polling Interval (detik)</span>
+                  <input type="number" id="set-poll" min="1">
+                </label>
+                <label class="field">
+                  <span>Global Throttle (Max Aksi / Detik)</span>
+                  <input type="number" id="set-per-sec" min="1" max="100">
+                </label>
+              </div>
+            </div>
+
+            <!-- CARD 3: ANTI-BAN & PACING -->
+            <div class="glass-card">
+              <h3>3. Anti-Ban, Warmup &amp; Pacing</h3>
+              <div class="settings-grid">
+                <label class="field">
+                  <span>Human Jitter Delay Min / Max (detik)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-delay-min" min="0">
+                    <input type="number" id="set-delay-max" min="0">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Limit Like (Per Jam / Per Hari)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-like-h" min="1">
+                    <input type="number" id="set-like-d" min="1">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Limit Follow (Per Jam / Per Hari)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-follow-h" min="1">
+                    <input type="number" id="set-follow-d" min="1">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Warmup (Hari / Kapasitas %)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-warmup-days" min="1" max="30">
+                    <input type="number" id="set-warmup-pct" min="10" max="100">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Durasi Cooldown feedback_required (menit)</span>
+                  <input type="number" id="set-cooldown-min" min="1">
+                </label>
+                <label class="field">
+                  <span>Jendela on_check (Like menit / Follow jam)</span>
+                  <div class="inline-pair">
+                    <input type="number" id="set-like-ver" min="1">
+                    <input type="number" id="set-follow-ver" min="1">
+                  </div>
+                </label>
+                <label class="field checkbox-field field-full">
+                  <input type="checkbox" id="set-auto-confirm">
+                  <span>Otomatis Jalankan Onboarding IG PENDING_CONFIRM (Confirm by a Like)</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- CARD 4: PROXY & NETWORK -->
+            <div class="glass-card">
+              <h3>4. Proxy &amp; Network</h3>
+              <div class="settings-grid">
+                <label class="field">
+                  <span>Default Protokol Proxy (untuk shorthand)</span>
+                  <select id="set-proxy-scheme">
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                    <option value="socks5">SOCKS5</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Proxy Timeout (detik)</span>
+                  <input type="number" id="set-proxy-timeout" min="2" max="60">
+                </label>
+                <label class="field">
+                  <span>Auto-Quarantine Fail Threshold</span>
+                  <input type="number" id="set-proxy-fail" min="1" max="10">
+                </label>
+              </div>
+            </div>
+
+            <!-- CARD 5: KEAMANAN & NOTIFIKASI -->
+            <div class="glass-card">
+              <h3>5. Keamanan &amp; Alert Telegram (Opsional)</h3>
+              <div class="settings-grid">
+                <label class="field">
+                  <span>Telegram Bot Token (Write-Only: <strong id="set-tg-status">tidak aktif</strong>)</span>
+                  <input type="password" id="set-tg-token" placeholder="123456:ABC... (opsional)">
+                </label>
+                <label class="field">
+                  <span>Telegram Chat ID</span>
+                  <input type="text" id="set-tg-chat" placeholder="-100123456789">
+                </label>
+              </div>
+              <div class="btn-row" style="margin-top:8px">
+                <button type="submit" class="btn btn-violet">Simpan &amp; Hot-Reload Semua Pengaturan</button>
+              </div>
+            </div>
+          </form>
+
+          <!-- SERVICES CATALOG -->
+          <div class="glass-card">
+            <div class="card-head">
+              <div>
+                <h3>Katalog Services PR.SOCIAL</h3>
+                <p class="muted">Instagram software hanya mengizinkan Like &amp; Follow (Comment dikunci)</p>
+              </div>
+              <button class="btn btn-cyan btn-sm" id="btn-sync-services">Sync /services</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Platform &amp; Aksi</th>
+                    <th>Nama Service</th>
+                    <th>Reward</th>
+                    <th>Open</th>
+                    <th>Toggle</th>
+                  </tr>
+                </thead>
+                <tbody id="services-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- MOBILE BOTTOM NAV -->
+    <nav class="bottom-nav" id="mobile-nav">
+      <button class="bnav-btn active" data-tab="overview"><span>◈</span>Overview</button>
+      <button class="bnav-btn" data-tab="accounts"><span>❖</span>Accounts</button>
+      <button class="bnav-btn" data-tab="tasks"><span>⚡</span>Logs</button>
+      <button class="bnav-btn" data-tab="finance"><span>◆</span>Finance</button>
+      <button class="bnav-btn" data-tab="settings"><span>⚙</span>Settings</button>
+    </nav>
+  </div>
+
+  <!-- BULK IMPORT ACCOUNTS MODAL -->
+  <div id="bulk-modal" class="modal hidden">
+    <div class="glass-card modal-card">
+      <div class="card-head">
+        <h3>Bulk Import Akun Instagram</h3>
+        <button class="btn btn-ghost btn-xs" id="btn-close-bulk">Tutup</button>
+      </div>
+      <p class="muted">Format: <code>username|cookie_string|proxy|country|age_days</code> (mendukung <code>socks5://...</code>, <code>https://...</code>, <code>socks5|host:port:u:p</code>, atau shorthand)</p>
+      <label class="field">
+        <span>Default Protokol Proxy (untuk baris shorthand host:port:user:pass)</span>
+        <select id="bulk-proxy-scheme">
+          <option value="auto">Auto-detect URI (default HTTP)</option>
+          <option value="http">HTTP</option>
+          <option value="https">HTTPS</option>
+          <option value="socks5">SOCKS5</option>
+        </select>
+      </label>
+      <textarea id="bulk-text" rows="6" placeholder="ig_worker_1|sessionid=12345%3Aabc%3A1; csrftoken=xyz|socks5://u:p@1.2.3.4:1080|US|10"></textarea>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="btn-bulk-dryrun">Dry-Run Validasi</button>
+        <button class="btn btn-violet btn-sm" id="btn-bulk-commit">Import Sekarang</button>
+      </div>
+      <div id="bulk-preview-wrap" class="table-wrap hidden">
+        <table>
+          <thead><tr><th>#</th><th>Username</th><th>UID</th><th>Cookie</th><th>Proxy</th><th>Status</th></tr></thead>
+          <tbody id="bulk-preview-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- BULK IMPORT PROXIES MODAL -->
+  <div id="bulk-proxy-modal" class="modal hidden">
+    <div class="glass-card modal-card">
+      <div class="card-head">
+        <h3>Bulk Import Proxy (HTTP / HTTPS / SOCKS5)</h3>
+        <button class="btn btn-ghost btn-xs" id="btn-close-bulk-proxy">Tutup</button>
+      </div>
+      <div class="inline-pair">
+        <label class="field">
+          <span>Default Protokol</span>
+          <select id="bulk-proxy-only-scheme">
+            <option value="auto">Auto-detect URI</option>
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Negara Default</span>
+          <input type="text" id="bulk-proxy-only-country" placeholder="US / ID" maxlength="2">
+        </label>
+      </div>
+      <textarea id="bulk-proxy-text" rows="6" placeholder="socks5://user:pass@1.2.3.4:1080&#10;https://user:pass@5.6.7.8:8443&#10;9.10.11.12:8080:user:pass"></textarea>
+      <button class="btn btn-violet btn-sm" id="btn-bulk-proxy-commit">Import Daftar Proxy</button>
+    </div>
+  </div>
+
+  <!-- ACCOUNT DETAIL / EDIT MODAL -->
+  <div id="account-detail-modal" class="modal hidden">
+    <div class="glass-card modal-card">
+      <div class="card-head">
+        <h3 id="detail-acc-title">Detail Akun</h3>
+        <button class="btn btn-ghost btn-xs" id="btn-close-detail">Tutup</button>
+      </div>
+      <div id="detail-acc-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <!-- LOG DETAIL MODAL -->
+  <div id="log-detail-modal" class="modal hidden">
+    <div class="glass-card modal-card">
+      <div class="card-head">
+        <h3>Inspeksi Log (Sanitized)</h3>
+        <button class="btn btn-ghost btn-xs" id="btn-close-log-detail">Tutup</button>
+      </div>
+      <pre id="log-detail-pre" class="pre-out"></pre>
+    </div>
+  </div>
+
+  <!-- WITHDRAW MODAL -->
+  <div id="withdraw-modal" class="modal hidden">
+    <div class="glass-card modal-card">
+      <div class="card-head">
+        <h3>Catat Withdraw Selesai (Tutup Siklus)</h3>
+        <button class="btn btn-ghost btn-xs" id="btn-close-withdraw">Tutup</button>
+      </div>
+      <p class="muted">Menutup siklus payout untuk seluruh earning &le; UTC-2 sehingga perhitungan <code>SOFTWARE_RETURN_NEEDED</code> dimulai bersih untuk siklus berikutnya.</p>
+      <form id="withdraw-form" class="detail-body">
+        <label class="field">
+          <span>Nominal Withdraw USD (0 = otomatis sesuai saldo withdrawable)</span>
+          <input type="number" step="0.0001" id="withdraw-usd" value="0">
+        </label>
+        <label class="field">
+          <span>Catatan / Referensi Payout</span>
+          <input type="text" id="withdraw-note" placeholder="Withdraw USDT #1 via pr.social">
+        </label>
+        <button type="submit" class="btn btn-emerald btn-block">Konfirmasi Tutup Siklus Payout</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
