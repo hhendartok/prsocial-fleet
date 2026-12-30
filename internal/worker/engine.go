@@ -233,6 +233,11 @@ func (e *Engine) startAsyncReporter() {
 	e.reportRunning.Store(true)
 	e.reportWg.Add(1)
 	go func(stopCh chan struct{}) {
+		defer func() {
+			if r := recover(); r != nil && e.logger != nil {
+				e.logger.Error(context.Background(), "reporter", "panic_recovered", fmt.Sprintf("async reporter panic recovered: %v", r), nil)
+			}
+		}()
 		defer e.reportWg.Done()
 		defer e.reportRunning.Store(false)
 		e.runAsyncReporter(stopCh)
@@ -493,6 +498,11 @@ func (e *Engine) Start(parentCtx context.Context) {
 	e.startAsyncReporter()
 	e.loopWg.Add(1)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil && e.logger != nil {
+				e.logger.Error(context.Background(), "scheduler", "panic_recovered", fmt.Sprintf("worker loop panic recovered: %v", r), nil)
+			}
+		}()
 		defer e.loopWg.Done()
 		defer e.running.Store(false)
 		e.runLoop(ctx)

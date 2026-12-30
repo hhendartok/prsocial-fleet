@@ -326,7 +326,7 @@ func (e *Executor) doIGGraphQL(ctx context.Context, cleanBase, friendlyName, doc
 	form.Set("doc_id", docID)
 	encoded := form.Encode()
 
-	gqlURL := cleanBase + "/graphql/query"
+	gqlURL := cleanBase + "/api/graphql"
 	if isMock {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, gqlURL, strings.NewReader(encoded))
 		if reqErr != nil {

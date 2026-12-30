@@ -274,7 +274,7 @@ func TestLikeGraphQLFallbackWhenLegacyReturns404HTML(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`<!DOCTYPE html><html><head><title>Page Not Found • Instagram</title></head></html>`))
-		case r.URL.Path == "/graphql/query":
+		case r.URL.Path == "/api/graphql" || r.URL.Path == "/graphql/query":
 			// GraphQL mutation for like: return success JSON
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"ok","like":{"status":"ok"}}`))
@@ -385,7 +385,7 @@ func TestLikeGraphQL404FallsBackToREST(t *testing.T) {
 				"DTSGInitialData",[],{"token":"TEST_DTSG_123"};
 				"LSD",[],{"token":"TEST_LSD_456"};
 			</script></html>`))
-		case r.URL.Path == "/graphql/query":
+		case r.URL.Path == "/api/graphql" || r.URL.Path == "/graphql/query":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`<!DOCTYPE html><html><title>Page Not Found</title></html>`))

@@ -667,7 +667,9 @@ func (e *Executor) executeFollowGraphQL(ctx context.Context, cleanBase, referer 
 	_, followDocID, _ := e.docCache.GetDocIDs(ctx, e.pool)
 	e.logGraphQL(ctx, "follow", followDocID, targetUID)
 	variables := map[string]any{
-		"user_id": targetUID,
+		"target_user_id":   targetUID,
+		"container_module": "profile",
+		"nav_chain":        "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start",
 	}
 	statusCode, contentType, location, body, sessDel, err := e.doIGGraphQL(ctx, cleanBase, followUserOpName, followDocID, variables, referer, acct, isMock)
 	if err != nil {
